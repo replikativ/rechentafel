@@ -1737,13 +1737,13 @@
                   ;; Blocks on sheets no run writes to are read once for all runs.
                   cache   {:stable (into #{} (remove written) (range (count (:sheets wb)))) :cache (volatile! {})}]
               (with-meta
-               (fn [values seed]
-                (let [start   (reduce (fn [p [id v]] (assoc! p id (val/number v))) (transient {}) (map vector inputs values))
-                      pending (binding [*slab-cache* cache rng/*rng* (rng/make (long seed))]
-                                (reduce (fn [p [id ast]]
-                                          (let [v (eval-resolved wb p id ast) v (if (and (= :area (:t v)) (legacy? id)) (intersected id v) v)]
-                                            (if (= :area (:t v)) (reduced nil) (assoc! p id v))))
-                                        start order))]
-                  (if pending (mapv #(or (get pending %) (cell-value wb %)) outputs)
-                      (full values seed))))
-               {:direct? true})))))
+                (fn [values seed]
+                  (let [start   (reduce (fn [p [id v]] (assoc! p id (val/number v))) (transient {}) (map vector inputs values))
+                        pending (binding [*slab-cache* cache rng/*rng* (rng/make (long seed))]
+                                  (reduce (fn [p [id ast]]
+                                            (let [v (eval-resolved wb p id ast) v (if (and (= :area (:t v)) (legacy? id)) (intersected id v) v)]
+                                              (if (= :area (:t v)) (reduced nil) (assoc! p id v))))
+                                          start order))]
+                    (if pending (mapv #(or (get pending %) (cell-value wb %)) outputs)
+                        (full values seed))))
+                {:direct? true})))))
