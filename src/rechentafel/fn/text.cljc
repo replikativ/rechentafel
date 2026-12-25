@@ -572,12 +572,14 @@
 
 (defn- date-tokens
   "An Excel date/time format as tokens: [:lit s] or [:y n] [:m n] [:d n]
-   [:h n] [:min n] [:s n] [:ampm \"AM/PM\"|\"A/P\"]; nil when it has no date
-   or time part (a numeric format). Case-insensitive, as Excel; `[$-409]`
-   locale prefixes are dropped; \"quoted\" and \\x are literals; m is minutes
-   right after an hour or right before seconds."
+   [:h n] [:min n] [:s n] [:ampm \"AM/PM\"|\"A/P\"], and [:hours n]
+   [:minutes n] [:seconds n] for the elapsed `[h]` `[mm]` `[s]`; nil when it
+   has no date or time part (a numeric format). Case-insensitive, as Excel;
+   `[$-409]` locale prefixes, colours and conditions are dropped;
+   \"quoted\" and \\x are literals, _x a space; m is minutes right after an
+   hour or right before seconds."
   [fmt]
-  (let [fmt (str/replace fmt #"\[\$[^\]]*\]" "")
+  (let [fmt (str/replace fmt #"(?i)\[(?:\$[^\]]*|black|blue|cyan|green|magenta|red|white|yellow|colou?r ?\d+|[<>=][^\]]*)\]" "")
         n (count fmt)
         raw (loop [i 0 out []]
               (if (>= i n)
@@ -587,21 +589,25 @@
                     (= c \") (let [j (or (str/index-of fmt "\"" (inc i)) n)]
                                (recur (inc j) (conj out [:lit (subs fmt (inc i) j)])))
                     (= c \\) (recur (+ i 2) (conj out [:lit (subs fmt (min (inc i) n) (min (+ i 2) n))]))
+                    (= c \_) (recur (+ i 2) (conj out [:lit " "]))
+                    (and (= c \[) (re-find #"(?i)^\[(?:h+|m+|s+)\]" (subs fmt i)))
+                    (let [j (str/index-of fmt "]" i)]
+                      (recur (inc j) (conj out [({"h" :hours "m" :minutes "s" :seconds} (str/lower-case (subs fmt (inc i) (+ i 2)))) (- j i 1)])))
                     (str/starts-with? (str/lower-case (subs fmt i)) "am/pm") (recur (+ i 5) (conj out [:ampm "AM/PM"]))
                     (str/starts-with? (str/lower-case (subs fmt i)) "a/p") (recur (+ i 3) (conj out [:ampm "A/P"]))
                     (#{"y" "m" "d" "h" "s"} lc)
                     (let [j (loop [j i] (if (and (< j n) (= lc (str/lower-case (str (nth fmt j))))) (recur (inc j)) j))]
                       (recur j (conj out [(keyword lc) (- j i)])))
                     :else (recur (inc i) (conj out [:lit (str c)]))))))
-        fields (filterv #(#{:y :m :d :h :s} (first %)) raw)]
-    (when (seq fields)
+        field? #{:y :m :d :h :s :hours :minutes :seconds}]
+    (when (some (comp field? first) raw)
       ;; m after h, or before s, is minutes
-      (let [idx (vec (keep-indexed (fn [i t] (when (#{:y :m :d :h :s} (first t)) i)) raw))]
+      (let [idx (vec (keep-indexed (fn [i t] (when (field? (first t)) i)) raw))]
         (reduce (fn [toks k]
                   (let [i (nth idx k)
                         prev (when (pos? k) (first (nth raw (nth idx (dec k)))))
                         nxt (when (< (inc k) (count idx)) (first (nth raw (nth idx (inc k)))))]
-                    (if (and (= :m (first (nth raw i))) (or (= :h prev) (= :s nxt)))
+                    (if (and (= :m (first (nth raw i))) (or (#{:h :hours} prev) (= :s nxt)))
                       (assoc toks i [:min (second (nth raw i))])
                       toks)))
                 raw (range (count idx)))))))
@@ -612,6 +618,7 @@
   "Serial number `x` in the tokens of `date-tokens`."
   [x toks]
   (let [dt (datetime/serial->datetime x)
+        elapsed (fn [per-day v] (let [n (long (Math/floor (+ (* x per-day) 1e-6)))] (if (>= v 2) (pad2 n) (str n))))
         h24 (ldt/get-hour dt)
         ampm? (some #(= :ampm (first %)) toks)
         h (if ampm? (let [h (mod h24 12)] (if (zero? h) 12 h)) h24)]
@@ -626,6 +633,9 @@
                :d (let [d (ldt/get-day-of-month dt)
                         wd (day-names (dec (dow/get-value (ldt/get-day-of-week dt))))]
                     (case v 1 (str d) 2 (pad2 d) 3 (subs wd 0 3) wd))
+               :hours (elapsed 24.0 v)
+               :minutes (elapsed 1440.0 v)
+               :seconds (elapsed 86400.0 v)
                :h (if (>= v 2) (pad2 h) (str h))
                :min (let [m (ldt/get-minute dt)] (if (>= v 2) (pad2 m) (str m)))
                :s (let [s (ldt/get-second dt)] (if (>= v 2) (pad2 s) (str s)))

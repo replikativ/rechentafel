@@ -60,9 +60,9 @@
 (defn- block-val [^Block b ^long row]
   (case (.-type b)
     :empty BLANK
-    :num   (let [a (.-data b)]
+    :num   (let [#?(:clj ^doubles a :cljs a) (.-data b)]
              {:t :num :v (aget a (+ (.-off b) (- row (.-start b))))})
-    :gen   (let [a (.-data b)
+    :gen   (let [#?(:clj ^objects a :cljs a) (.-data b)
                  v (aget a (+ (.-off b) (- row (.-start b))))]
              (if (nil? v) BLANK v))))
 
@@ -234,7 +234,7 @@
   [col f init]
   (reduce (fn [acc ^Block b]
             (if (= :num (.-type b))
-              (let [a (.-data b)
+              (let [#?(:clj ^doubles a :cljs a) (.-data b)
                     o (.-off b)
                     n (+ o (.-len b))]
                 (loop [i o acc acc]
