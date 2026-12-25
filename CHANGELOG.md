@@ -2,6 +2,16 @@
 
 All notable changes to `org.replikativ/rechentafel`.
 
+## Unreleased
+
+- `rechentafel.adjust`: formulas follow inserted and deleted rows and columns,
+  moved cells, and renamed or removed sheets and table columns
+- `eval/trials`: calculate a workbook many times with other inputs, finding
+  the affected formulas and their order once
+- `TEXT`: colours and conditions in date formats, `[Red]General`, and elapsed
+  time (`[h]:mm`, `[m]:ss`, `[s]`)
+- Faster recalculation when many formulas read the same large range
+
 ## [0.1.x] — initial public release
 
 First public release of the rechentafel spreadsheet interpreter.

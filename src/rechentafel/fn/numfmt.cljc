@@ -207,6 +207,6 @@
             section (str/replace section #"^((?:\[[A-Za-z]+\])*)\[(?:<=|>=|<>|<|>|=)\s*-?[0-9.]+\]" "$1")]
         (cond
           (str/blank? section) ""
-          (re-find #"(?i)^general$" (str/trim section)) nil
+          (re-find #"(?i)^(?:\[[a-z]+\d*\])*general$" (str/trim section)) nil
           (date-tokens section) (date-format v section)
           :else (format-number section (if sign? (double number) v) sign?))))))

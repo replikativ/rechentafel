@@ -133,3 +133,13 @@
   (is (= (s "6:00 PM") (f/call "TEXT" [(n 45296.75) (s "h:mm AM/PM")])) "m after h is minutes")
   (is (= (s "9-Mar") (f/call "TEXT" [(n 45360) (s "[$-409]d-mmm")])) "a locale prefix is dropped")
   (is (= (s "1,234.50") (f/call "TEXT" [(n 1234.5) (s "#,##0.00")])) "numeric formats as before"))
+
+(deftest colours-and-elapsed-time
+  (let [text (fn [x fmt] (:v (f/call "TEXT" [(n x) (s fmt)])))]
+    (is (= "-1,200" (text -1200 "#,##0;[Red]-#,##0")) "the d of a colour is not a day")
+    (is (= "5.0" (text 5 "[Blue]0.0")))
+    (is (= "5" (text 5 "[Green]General")))
+    (is (= "36:00" (text 1.5 "[h]:mm")) "hours go on after a day")
+    (is (= "07:30" (text (/ 7.5 24) "[hh]:mm")))
+    (is (= "90:15" (text (/ 5415 86400) "[m]:ss")))
+    (is (= "1. May 2020" (text 43952 "[Red]d. mmmm yyyy")))))

@@ -1267,8 +1267,10 @@
   whose owner-cell lies inside one of `formula-id`'s read-ranges. Picks
   the cheaper iteration: for small ranges, enumerate cells and hit-test
   against node-set; for large ones, iterate node-set and range-test.
-  This flips topo-sort on linear chains from O(N²) to O(N)."
-  [wb formula-id node-set]
+  This flips topo-sort on linear chains from O(N²) to O(N). `wide`
+  remembers the answers for large ranges, which many formulas share
+  (1200 VLOOKUPs over Data!A:V)."
+  [wb formula-id node-set wide]
   (let [reads (get (:reads wb) formula-id)
         n-nodes (count node-set)]
     (when (seq reads)
@@ -1294,16 +1296,17 @@
                                       acc)
                                     (inc c)))))
                      (inc r))))
-              (reduce (fn [acc n]
-                        (let [^long n n]
-                          (if (and (not= n (long formula-id))
-                                   (range-contains-cell? rng
-                                                         (cell/sheet n)
-                                                         (cell/row n)
-                                                         (cell/col n)))
-                            (conj! acc n)
-                            acc)))
-                      acc node-set))))
+              (let [k [s (:sheet-end rng) r0 r1 c0 c1]
+                    inside (or (get @wide k)
+                               (let [found (filterv (fn [n]
+                                                      (let [n (long n)]
+                                                        (range-contains-cell? rng (cell/sheet n) (cell/row n) (cell/col n))))
+                                                    node-set)]
+                                 (vswap! wide assoc k found)
+                                 found))]
+                (reduce (fn [acc n]
+                          (if (= (long n) (long formula-id)) acc (conj! acc n)))
+                        acc inside)))))
         (transient [])
         reads)))))
 
@@ -1313,8 +1316,9 @@
   remaining-in-cycle nodes are appended and later marked #REF!."
   [wb nodes]
   (let [node-set (set nodes)
+        wide     (volatile! {})
         in-deps  (into {} (for [n nodes]
-                            [n (vec (distinct (concat (predecessors-in-nodes wb n node-set)
+                            [n (vec (distinct (concat (predecessors-in-nodes wb n node-set wide)
                                                       (array-anchors-read wb n node-set))))]))
         in-count (into {} (for [[n ds] in-deps] [n (count ds)]))
         rev      (reduce-kv (fn [acc n ds]
@@ -1533,13 +1537,12 @@
           (recur after (recalc-impl (update wb :dirty into readers) false) (inc round))
           wb)))))
 
-(defn- eval-formula
-  "The value formula `id` computes against `wb` (in-flight writes in
-   `pending`), unwrapped for its cell."
-  [wb pending ^long id]
+(defn- eval-resolved
+  "The value the formula of `id` computes against `wb` (in-flight writes in
+   `pending`), unwrapped for its cell. `ast` is resolved at the cell."
+  [wb pending ^long id ast]
   (let [row (cell/row id)
         col (cell/col id)
-        ast (rc/resolve-at (get-in wb [:formulas id]) row col)
         wb' (assoc wb :pending pending)
         v   (binding [functions/*current-cell* {:sheet (cell/sheet id) :row row :col col}
                       functions/*read-area* #(read-area wb' %)]
@@ -1557,6 +1560,16 @@
     ;; an array of references is not a value a cell can hold
     (if (functions/refs? v) val/ERR-VALUE (blank-as-zero v))))
 
+(defn- eval-formula [wb pending ^long id]
+  (eval-resolved wb pending id (rc/resolve-at (get-in wb [:formulas id]) (cell/row id) (cell/col id))))
+
+(defn- intersected
+  "The one value a legacy formula shows of an area."
+  [^long id v]
+  (let [v (binding [functions/*current-cell* {:sheet (cell/sheet id) :row (cell/row id) :col (cell/col id)}]
+            (functions/implicit-intersect v))]
+    (if (= :area (:t v)) val/ERR-VALUE v)))
+
 (defn- write-result
   "`[pending wb]` with formula `id`'s value `v` written: a legacy array
    range fills, an area spills (a legacy formula's is intersected to a
@@ -1564,9 +1577,7 @@
   [[pending wb] ^long id v]
   (cond
     (and (= :area (:t v)) (contains? (:legacy wb) id))
-    (let [v (binding [functions/*current-cell* {:sheet (cell/sheet id) :row (cell/row id) :col (cell/col id)}]
-              (functions/implicit-intersect v))]
-      (write-result [pending wb] id (if (= :area (:t v)) val/ERR-VALUE v)))
+    (write-result [pending wb] id (intersected id v))
 
     (contains? (:array-ranges wb) id)
     [(fill-array-range wb pending id v) wb]
@@ -1687,3 +1698,52 @@
   "Convenience: set one cell and trigger a full recalc."
   [wb ^long id input]
   (recalc (set-cell wb id input)))
+
+(defn trials
+  "For calculating a workbook many times with other numbers, as a simulation
+  does. `inputs` and `outputs` are cell ids, no input holds a formula. Returns
+  a function of a vector of inputs' values and a seed for RAND, which gives
+  the outputs' tagged values as `set-cell` and `recalc` would. `wb` has to be
+  calculated already.
+
+  What lies between inputs and outputs, and its order, is found once, and only
+  that is calculated. Formulas that spill, fill an array range, build their
+  references or refer to each other take the full `recalc` instead, then
+  `:direct?` in the function's metadata is false."
+  [wb inputs outputs]
+  (let [inputs   (vec inputs)
+        outputs  (vec outputs)
+        formulas (:formulas wb)
+        full     (fn [values seed]
+                   (let [wb (recalc (reduce (fn [wb [id v]] (set-cell wb id v))
+                                            (assoc wb :rng-seed seed) (map vector inputs values)))]
+                     (mapv #(cell-value wb %) outputs)))
+        seeds    (into (vec inputs) (:volatile wb))
+        affected (into (set (filter formulas (:volatile wb))) (filter formulas) (transitive-dirty wb seeds))
+        wide     (volatile! {})
+        needed   (loop [found #{} stack (filterv affected outputs)]
+                   (if-let [id (peek stack)]
+                     (if (found id) (recur found (pop stack))
+                         (recur (conj found id) (into (pop stack) (predecessors-in-nodes wb id affected wide))))
+                     found))
+        {:keys [order cycle]} (topo-order wb needed)
+        rects    (concat (vals (:spills wb)) (keep #(array-rect wb %) (keys (:array-ranges wb))))
+        plain?   (and (empty? cycle) (empty? rects) (not-any? #(contains? (:dynamic wb) %) needed)
+                      (not-any? formulas inputs))
+        legacy?  #(contains? (:legacy wb) %)]
+    (if-not plain? (with-meta full {:direct? false})
+            (let [order   (mapv (fn [id] [id (rc/resolve-at (get formulas id) (cell/row id) (cell/col id))]) order)
+                  written (into #{} (map #(long (cell/sheet %))) (concat inputs needed))
+                  ;; Blocks on sheets no run writes to are read once for all runs.
+                  cache   {:stable (into #{} (remove written) (range (count (:sheets wb)))) :cache (volatile! {})}]
+              (with-meta
+               (fn [values seed]
+                (let [start   (reduce (fn [p [id v]] (assoc! p id (val/number v))) (transient {}) (map vector inputs values))
+                      pending (binding [*slab-cache* cache rng/*rng* (rng/make (long seed))]
+                                (reduce (fn [p [id ast]]
+                                          (let [v (eval-resolved wb p id ast) v (if (and (= :area (:t v)) (legacy? id)) (intersected id v) v)]
+                                            (if (= :area (:t v)) (reduced nil) (assoc! p id v))))
+                                        start order))]
+                  (if pending (mapv #(or (get pending %) (cell-value wb %)) outputs)
+                      (full values seed))))
+               {:direct? true})))))
